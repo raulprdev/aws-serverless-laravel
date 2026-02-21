@@ -1,0 +1,32 @@
+aws_region  = "us-east-1"
+environment = "production"
+
+# Network (from existing VPC or create new)
+vpc_id                = "vpc-xxxxxxxxx"
+private_subnet_ids    = ["subnet-aaaaa", "subnet-bbbbb"]
+rds_security_group_id = "sg-xxxxxxxxx"
+
+# Database (RDS endpoint)
+db_host     = "your-rds-endpoint.region.rds.amazonaws.com"
+db_username = "admin"
+db_password = "your-password"
+
+# Sites configuration
+sites = {
+  my_app = {
+    name    = "my-app"
+    domain  = "app.example.com"
+    db_name = "my_app_db"
+    app_key = "base64:your-laravel-app-key-here"
+    enabled = true
+  }
+}
+
+# Optional: Additional environment variables for your app
+# custom_env_vars = {
+#   MAIL_MAILER    = "ses"
+#   MAIL_FROM_NAME = "My App"
+#   STRIPE_KEY     = "sk_live_xxx"
+# }
+
+tags = {}
