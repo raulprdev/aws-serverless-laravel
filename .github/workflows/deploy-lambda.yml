@@ -1,0 +1,117 @@
+name: Deploy Laravel to Lambda
+
+on:
+  workflow_call:
+    inputs:
+      site_name:
+        required: true
+        type: string
+      lambda_function_prefix:
+        required: true
+        type: string
+      deploy_bucket:
+        required: true
+        type: string
+      assets_bucket:
+        required: false
+        type: string
+        description: 'S3 bucket for static assets (CloudFront origin)'
+      aws_region:
+        type: string
+        default: 'us-east-1'
+      build_frontend:
+        type: boolean
+        default: false
+      node_version:
+        type: string
+        default: '20'
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+
+      - name: Install PHP dependencies
+        run: |
+          composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+          echo "Vendor size: $(du -sh vendor | cut -f1)"
+
+      - name: Setup Node.js
+        if: ${{ inputs.build_frontend }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: 'npm'
+
+      - name: Build frontend
+        if: ${{ inputs.build_frontend }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload assets to S3
+        if: ${{ inputs.build_frontend && inputs.assets_bucket }}
+        run: |
+          aws s3 sync public/build/ "s3://${{ inputs.assets_bucket }}/build/" --delete
+          echo "Assets uploaded to s3://${{ inputs.assets_bucket }}/build/"
+
+      - name: Create deployment package
+        run: |
+          zip -r /tmp/deployment.zip . \
+            -x ".git/*" \
+            -x "node_modules/*" \
+            -x "tests/*" \
+            -x "storage/logs/*" \
+            -x "storage/framework/cache/*" \
+            -x "storage/framework/sessions/*" \
+            -x "storage/framework/views/*" \
+            -x ".env" \
+            -x "*.md" \
+            -x "phpunit.xml"
+          echo "Zip size: $(du -sh /tmp/deployment.zip | cut -f1)"
+
+      - name: Upload to S3
+        run: |
+          aws s3 cp /tmp/deployment.zip "s3://${{ inputs.deploy_bucket }}/${{ inputs.site_name }}-lambda.zip"
+
+      - name: Update Lambda functions
+        run: |
+          BUCKET="${{ inputs.deploy_bucket }}"
+          KEY="${{ inputs.site_name }}-lambda.zip"
+          PREFIX="${{ inputs.lambda_function_prefix }}"
+
+          for FUNC in web worker artisan; do
+            echo "Updating ${PREFIX}-${FUNC}..."
+            aws lambda update-function-code \
+              --function-name "${PREFIX}-${FUNC}" \
+              --s3-bucket "$BUCKET" \
+              --s3-key "$KEY" \
+              --query 'LastModified' --output text
+          done
+
+      - name: Run migrations
+        run: |
+          aws lambda invoke \
+            --function-name "${{ inputs.lambda_function_prefix }}-artisan" \
+            --payload '{"command": "migrate --force"}' \
+            --cli-binary-format raw-in-base64-out \
+            /tmp/migrate-output.json
+          cat /tmp/migrate-output.json
